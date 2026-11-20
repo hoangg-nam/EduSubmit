@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/shared/">
+    <Project Path="shared/Contracts/Contracts.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Grading.Worker/Grading.Worker.csproj" />
+    <Project Path="src/Notification.Service/Notification.Service.csproj" />
+    <Project Path="src/Submission.Api/Submission.Api.csproj" />
+    <Project Path="src/Submission.Client/Submission.Client.csproj" />
+  </Folder>
+</Solution>
