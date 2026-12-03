@@ -4,6 +4,8 @@ using Submission.Api.Data;
 using Submission.Api.Data.Entities;
 using Submission.Api.DTOs;
 using SubmissionEntity = global::Submission.Api.Data.Entities.Submission;
+using Submission.Api.Messaging;
+using Contracts.Events;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -12,6 +14,9 @@ var connectionString = builder.Configuration
 
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(connectionString));
+
+builder.Services.AddSingleton<RabbitMqConnection>();
+builder.Services.AddSingleton<SubmissionPublisher>();
 
 var app = builder.Build();
 
@@ -62,13 +67,13 @@ app.MapGet("/assignments", async (AppDbContext dbContext) =>
     return Results.Ok(assignments);
 });
 
-
 // API: Submit an assignment
 app.MapPost("/assignments/{id:int}/submissions",
     async (
         int id,
         CreateSubmissionRequest request,
-        AppDbContext dbContext) =>
+        AppDbContext dbContext,
+        SubmissionPublisher publisher) =>
 {
     // Validate request
     if (string.IsNullOrWhiteSpace(request.StudentId))
@@ -109,9 +114,21 @@ app.MapPost("/assignments/{id:int}/submissions",
         Status = "Submitted"
     };
 
-    // Save to PostgreSQL
+    // Save submission to PostgreSQL
     dbContext.Submissions.Add(submission);
     await dbContext.SaveChangesAsync();
+
+    // Create submission event
+    var submissionEvent = new SubmissionCreated(
+        SubmissionId: submission.Id,
+        AssignmentId: submission.AssignmentId,
+        StudentId: submission.StudentId,
+        RepositoryUrl: submission.RepositoryUrl,
+        SubmittedAt: submission.SubmittedAt
+    );
+
+    // Publish event to RabbitMQ
+    await publisher.PublishAsync(submissionEvent);
 
     // Return created response
     return Results.Created(
@@ -126,7 +143,6 @@ app.MapPost("/assignments/{id:int}/submissions",
             submission.Status
         });
 });
-
 
 // API: Get submission by ID
 app.MapGet("/submissions/{id:guid}",
@@ -166,7 +182,6 @@ app.MapGet("/submissions/{id:guid}",
             }
     });
 });
-
 
 // API: Get all submissions by student ID
 app.MapGet("/students/{studentId}/submissions",
@@ -209,7 +224,6 @@ app.MapGet("/students/{studentId}/submissions",
 
     return Results.Ok(submissions);
 });
-
 
 app.MapGet("/", () => "EduSubmit API is running!");
 
