@@ -2,6 +2,7 @@
 using System.Text;
 using System.Text.Json;
 using Contracts.Events;
+using Grading.Worker.Messaging;
 using Npgsql;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
@@ -10,7 +11,8 @@ namespace Grading.Worker;
 
 public class Worker(
     ILogger<Worker> logger,
-    IConfiguration configuration) : BackgroundService
+    IConfiguration configuration,
+    GradingCompletedPublisher publisher) : BackgroundService
 {
     private const string QueueName = "submission.created";
 
@@ -40,7 +42,6 @@ public class Worker(
             arguments: null,
             cancellationToken: stoppingToken);
 
-        // Moi lan chi xu ly mot message, tranh xu ly dong thoi.
         await channel.BasicQosAsync(
             prefetchSize: 0,
             prefetchCount: 1,
@@ -76,9 +77,24 @@ public class Worker(
                     message.SubmissionId,
                     message.StudentId);
 
+                // Cham bai va luu ket qua vao PostgreSQL.
                 await GradeSubmissionAsync(message, stoppingToken);
 
-                // Chi ACK sau khi database da luu thanh cong.
+                // Doc ket qua cham bai da luu.
+                var completedEvent =
+                    await GetGradingResultAsync(message, stoppingToken);
+
+                // Gui su kien grading.completed sang RabbitMQ.
+                if (completedEvent is not null)
+                {
+                    await publisher.PublishAsync(completedEvent);
+
+                    logger.LogInformation(
+                        "Published grading.completed for submission {SubmissionId}",
+                        message.SubmissionId);
+                }
+
+                // Chi ACK sau khi xu ly va publish thanh cong.
                 await channel.BasicAckAsync(
                     args.DeliveryTag,
                     multiple: false);
@@ -89,9 +105,10 @@ public class Worker(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to process submission message.");
+                logger.LogError(
+                    ex,
+                    "Failed to process submission message.");
 
-                // Neu xu ly loi, dua message tro lai queue de thu lai.
                 await channel.BasicNackAsync(
                     args.DeliveryTag,
                     multiple: false,
@@ -127,7 +144,6 @@ public class Worker(
         await using var transaction =
             await db.BeginTransactionAsync(cancellationToken);
 
-        // Lay bai nop va diem toi da cua bai tap.
         decimal maxScore;
 
         const string findSubmissionSql = """
@@ -145,7 +161,8 @@ public class Worker(
             command.Parameters.AddWithValue(
                 "submissionId", message.SubmissionId);
 
-            var result = await command.ExecuteScalarAsync(cancellationToken);
+            var result =
+                await command.ExecuteScalarAsync(cancellationToken);
 
             if (result is null || result == DBNull.Value)
             {
@@ -160,7 +177,6 @@ public class Worker(
             maxScore = Convert.ToDecimal(result);
         }
 
-        // Kiem tra ket qua da duoc cham truoc do chua.
         const string checkResultSql = """
             SELECT EXISTS (
                 SELECT 1
@@ -184,7 +200,6 @@ public class Worker(
 
         if (!alreadyGraded)
         {
-            // Diem mo phong: 85% diem toi da.
             var score = Math.Round(maxScore * 0.85m, 2);
 
             const string insertResultSql = """
@@ -224,7 +239,6 @@ public class Worker(
                 message.SubmissionId);
         }
 
-        // Cap nhat trang thai bai nop.
         const string updateStatusSql = """
             UPDATE "Submissions"
             SET "Status" = 'Graded'
@@ -241,5 +255,59 @@ public class Worker(
         }
 
         await transaction.CommitAsync(cancellationToken);
+    }
+
+    private async Task<GradingCompleted?> GetGradingResultAsync(
+        SubmissionCreated message,
+        CancellationToken cancellationToken)
+    {
+        var connectionString =
+            configuration.GetConnectionString("DefaultConnection")
+            ?? throw new InvalidOperationException(
+                "Missing PostgreSQL connection string.");
+
+        await using var db = new NpgsqlConnection(connectionString);
+        await db.OpenAsync(cancellationToken);
+
+        const string sql = """
+            SELECT
+                gr."Score",
+                gr."MaxScore",
+                gr."Feedback",
+                gr."GradedAt"
+            FROM "GradingResults" gr
+            WHERE gr."SubmissionId" = @submissionId;
+            """;
+
+        await using var command = new NpgsqlCommand(sql, db);
+
+        command.Parameters.AddWithValue(
+            "submissionId", message.SubmissionId);
+
+        await using var reader =
+            await command.ExecuteReaderAsync(cancellationToken);
+
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            logger.LogWarning(
+                "Grading result not found for submission {SubmissionId}.",
+                message.SubmissionId);
+
+            return null;
+        }
+
+        var gradedAt = reader.GetDateTime(3);
+
+        return new GradingCompleted(
+            SubmissionId: message.SubmissionId,
+            AssignmentId: message.AssignmentId,
+            StudentId: message.StudentId,
+            Score: reader.GetDecimal(0),
+            MaxScore: reader.GetDecimal(1),
+            Feedback: reader.GetString(2),
+            Status: "Graded",
+            GradedAt: new DateTimeOffset(
+                DateTime.SpecifyKind(gradedAt, DateTimeKind.Utc))
+        );
     }
 }
