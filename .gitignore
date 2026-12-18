@@ -480,3 +480,10 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# Environment variables
+.env
+.env.*
+
+# Allow example environment file
+!.env.example

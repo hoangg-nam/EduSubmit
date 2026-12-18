@@ -20,12 +20,16 @@ builder.Services.AddSingleton<SubmissionPublisher>();
 
 var app = builder.Build();
 
-// Seed sample assignments
+// Apply database migrations and seed sample assignments
 using (var scope = app.Services.CreateScope())
 {
     var dbContext = scope.ServiceProvider
         .GetRequiredService<AppDbContext>();
 
+    // Automatically create or update database schema
+    dbContext.Database.Migrate();
+
+    // Seed sample assignments
     if (!dbContext.Assignments.Any())
     {
         dbContext.Assignments.AddRange(

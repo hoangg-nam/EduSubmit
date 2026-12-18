@@ -1,0 +1,12 @@
+
+**/bin/
+**/obj/
+**/.vs/
+**/.vscode/
+**/.git/
+**/node_modules/
+**/TestResults/
+*.user
+*.suo
+.vs/
+.git/
